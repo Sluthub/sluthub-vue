@@ -163,6 +163,23 @@ jobs:
               selected=evidence['workspaces'];assert type(selected) is list and selected==sorted(original_base),'comparison_workspace_set_drops_or_changes_original_coverage'
               return {workspace:original_base[workspace]['package_name'] for workspace in selected}
 
+          # SonarJS includes TypeScript's display of the deprecated signature in the message.
+          # Only sort a shallow Promise return union whose member boundaries are unambiguous.
+          type_name=r'[A-Za-z_$][A-Za-z0-9_$]*'
+          type_arg=rf'(?:{type_name}|\{{\}})'
+          union_member=rf'{type_name}(?:<{type_arg}(?:, {type_arg})*>)?'
+          deprecated_union=re.compile(rf"'\(\): Promise<({union_member}(?: \| {union_member})+)>' is deprecated\.")
+
+          def diagnostic_message(message):
+              text=message['message']
+              if (message['ruleId'],message.get('messageId'))!=('sonarjs/deprecation','deprecation'):
+                  return text
+              match=deprecated_union.fullmatch(text)
+              if match is None:
+                  return text
+              members=' | '.join(sorted(match[1].split(' | ')))
+              return f"'(): Promise<{members}>' is deprecated."
+
           def diagnostics(report,root,producer):
               assert producer['timed_out'] is False and type(producer['exit']) is int and producer['exit'] in (0,1),'lint_producer_crashed_or_timed_out'
               rows=read_json(report);assert type(rows) is list and rows,'lint_report_missing_file_inventory'
@@ -190,7 +207,7 @@ jobs:
                           assert message.get(field) is None or type(message[field]) is str
                       local_errors+=message['severity']==2;local_warnings+=message['severity']==1
                       fields=('ruleId','severity','message','line','column','endLine','endColumn','messageId','nodeType')
-                      fingerprint=[relative,*[message.get(field) for field in fields]]
+                      fingerprint=[relative,*[diagnostic_message(message) if field=='message' else message.get(field) for field in fields]]
                       counts[json.dumps(fingerprint,ensure_ascii=True,separators=(',',':'))]+=1
                   assert (row['errorCount'],row['warningCount'],row['fatalErrorCount'])==(local_errors,local_warnings,local_fatal),'report_count_mismatch'
                   hidden=row.get('suppressedMessages',[]);assert type(hidden) is list
@@ -229,18 +246,18 @@ jobs:
                   folder=pathlib.Path(temporary);base=folder/'base';head=folder/'head';base.mkdir();head.mkdir()
                   a='1'*40;b='2'*40
                   message={'ruleId':'example/rule','severity':2,'message':'Existing diagnostic','line':1,'column':1,'nodeType':'Identifier','messageId':'example'}
-                  def fixture():
+                  def fixture(diagnostic):
                       inventories={workspace:inventory_record(json.dumps({'name':'@jellyfin-vue/'+workspace,'scripts':{'lint':'eslint .'}}).encode()) for workspace in ('frontend','shared')}
                       manifests={'packages/'+workspace+'/package.json':entry['manifest_sha256'] for workspace,entry in inventories.items()}
                       data={'base_sha':a,'head_sha':b,'toolchain_base':{'lock':'same'},'toolchain_head':{'lock':'same'},'workspaces':['frontend','shared'],'original_base_workspace_inventory':copy.deepcopy(inventories),'original_head_workspace_inventory':copy.deepcopy(inventories),'original_base_manifests':dict(manifests),'selected_head_manifests':dict(manifests),'producers':{'base':{},'head':{}}}
                       for label,root in [('base',base),('head',head)]:
                           for workspace in ('frontend','shared'):
-                              report=folder/(label+'-'+workspace+'.json');active=workspace=='frontend';report.write_text(json.dumps([{'filePath':str(root/workspace/'old.ts'),'messages':[message] if active else [],'errorCount':int(active),'warningCount':0,'fatalErrorCount':0}]))
+                              report=folder/(label+'-'+workspace+'.json');active=workspace=='frontend';report.write_text(json.dumps([{'filePath':str(root/workspace/'old.ts'),'messages':[diagnostic] if active else [],'errorCount':int(active),'warningCount':0,'fatalErrorCount':0}]))
                               data['producers'][label][workspace]={'report':str(report),'report_sha256':sha(report),'exit':int(active),'timed_out':False}
                       return data
                   passed=[]
-                  def check(name,change=None,accept=False):
-                      data=fixture()
+                  def check(name,change=None,accept=False,diagnostic=message):
+                      data=fixture(diagnostic)
                       if change:change(data)
                       try:compare(base,head,data,a,b)
                       except (AssertionError,ValueError,FileNotFoundError,KeyError):assert not accept,name
@@ -252,6 +269,25 @@ jobs:
                   check('new error',lambda d:edit(d,lambda r:(r[0]['messages'].append({**message,'line':2}),r[0].update(errorCount=2))))
                   check('changed rule',lambda d:edit(d,lambda r:r[0]['messages'][0].update(ruleId='different/rule')))
                   check('new affected file',lambda d:edit(d,lambda r:r[0].update(filePath=str(head/'new.ts'))))
+                  void='AxiosResponse<void, any, {}, any>'
+                  never='AxiosResponse<never, any, {}, any>'
+                  def union(*members):
+                      return "'(): Promise<"+' | '.join(members)+">' is deprecated."
+                  deprecation={**message,'ruleId':'sonarjs/deprecation','messageId':'deprecation','message':union(void,never)}
+                  reordered=union(never,void)
+                  def head_message(data,text,**changes):
+                      edit(data,lambda r:r[0]['messages'][0].update(message=text,**changes))
+                  check('deprecated Promise union order is immaterial',lambda d:head_message(d,reordered),True,deprecation)
+                  check('changed union member',lambda d:head_message(d,union(never,void.replace('void','string'))),diagnostic=deprecation)
+                  check('added union member',lambda d:head_message(d,union(never,void,'string')),diagnostic=deprecation)
+                  check('removed union member',lambda d:head_message(d,union(void)),diagnostic=deprecation)
+                  check('changed union multiplicity',lambda d:head_message(d,union(never,void,void)),diagnostic=deprecation)
+                  check('reorder under another rule is significant',lambda d:head_message(d,reordered),diagnostic={**deprecation,'ruleId':'different/rule'})
+                  check('reorder at a different location',lambda d:head_message(d,reordered,column=2),diagnostic=deprecation)
+                  check('reorder with a different message id',lambda d:head_message(d,reordered,messageId='different'),diagnostic=deprecation)
+                  check('reorder with appended message text',lambda d:head_message(d,reordered+' See replacement.'),diagnostic=deprecation)
+                  check('reorder with changed severity',lambda d:edit(d,lambda r:(r[0]['messages'][0].update(message=reordered,severity=1),r[0].update(errorCount=0,warningCount=1))),diagnostic=deprecation)
+                  check('extra equivalent diagnostic',lambda d:edit(d,lambda r:(r[0]['messages'].append({**deprecation,'message':reordered}),r[0].update(errorCount=2))),diagnostic=deprecation)
                   check('missing report',lambda d:pathlib.Path(d['producers']['head']['frontend']['report']).unlink())
                   check('producer crash',lambda d:d['producers']['head']['frontend'].update(exit=2))
                   check('producer timeout',lambda d:d['producers']['head']['frontend'].update(timed_out=True))
