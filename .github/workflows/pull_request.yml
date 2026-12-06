@@ -5,13 +5,15 @@ concurrency:
   cancel-in-progress: true
 
 on:
-  pull_request_target:
+  pull_request:
   merge_group:
+
+permissions: {}
 
 jobs:
   push-comment:
     name: Create comments ✍️
-    if: ${{ always() && !cancelled() && github.repository == 'jellyfin/jellyfin-vue' }}
+    if: ${{ github.event_name == 'merge_group' && always() && !cancelled() && github.repository == 'jellyfin/jellyfin-vue' }}
     uses: ./.github/workflows/__job_messages.yml
     secrets: inherit
     with:
@@ -21,14 +23,14 @@ jobs:
 
   automation:
     name: Automation 🎛️
-    if: ${{ always() && !cancelled() && github.repository == 'jellyfin/jellyfin-vue' }}
+    if: ${{ github.event_name == 'merge_group' && always() && !cancelled() && github.repository == 'jellyfin/jellyfin-vue' }}
     uses: ./.github/workflows/__automation.yml
     permissions:
       contents: read
       pull-requests: write
 
   semantic-commits:
-    if: ${{ always() && !cancelled() && github.repository == 'jellyfin/jellyfin-vue' }}
+    if: ${{ github.event_name == 'merge_group' && always() && !cancelled() && github.repository == 'jellyfin/jellyfin-vue' }}
     runs-on: ubuntu-slim
     name: Semantic Pull Request 📚
     steps:
@@ -45,7 +47,7 @@ jobs:
 
   label:
     name: Labeling 🏷️
-    if: ${{ always() && !cancelled() && github.repository == 'jellyfin/jellyfin-vue'}}
+    if: ${{ github.event_name == 'merge_group' && always() && !cancelled() && github.repository == 'jellyfin/jellyfin-vue' }}
     runs-on: ubuntu-slim
 
     steps:
@@ -57,7 +59,8 @@ jobs:
 
   build:
     name: Build 🏗️
-    if: ${{ always() && !cancelled() }}
+    # Packaging can use publication permissions. Keep it on the merge-group path.
+    if: ${{ github.event_name == 'merge_group' && always() && !cancelled() }}
     uses: ./.github/workflows/__package.yml
     # Needed for attestation publication
     permissions:
@@ -67,32 +70,31 @@ jobs:
       contents: read
       packages: write
     with:
-      commit: ${{ github.event.pull_request.head.sha }}
+      commit: ${{ github.sha }}
 
   quality_checks:
     name: Quality checks 👌🧪
     if: ${{ always() && !cancelled() }}
     uses: ./.github/workflows/__quality_checks.yml
-    permissions: {}
-    secrets: {}
+    permissions:
+      contents: read
     with:
-      commit: ${{ github.event.pull_request.head.sha }}
+      commit: ${{ github.event.pull_request.head.sha || github.sha }}
 
   codeql:
     name: GitHub CodeQL 🔬
-    if: ${{ always() && !cancelled() }}
+    if: ${{ github.event_name == 'merge_group' && always() && !cancelled() }}
     uses: ./.github/workflows/__codeql.yml
     permissions:
       contents: read
       security-events: write
-    secrets: {}
     with:
-      commit: ${{ github.event.pull_request.head.sha }}
+      commit: ${{ github.sha }}
 
   deploy:
     name: Deploy 🚀
     uses: ./.github/workflows/__deploy.yml
-    if: ${{ always() && !cancelled() && github.repository == 'jellyfin/jellyfin-vue' }}
+    if: ${{ github.event_name == 'merge_group' && always() && !cancelled() && github.repository == 'jellyfin/jellyfin-vue' }}
     needs:
       - push-comment
       - build
