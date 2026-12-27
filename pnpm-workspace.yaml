@@ -33,3 +33,6 @@ catalogs:
   development:
     find-up-simple: 1.0.1
     unplugin-vue-components: 32.1.0
+
+overrides:
+  minimatch@10: 11.0.10
